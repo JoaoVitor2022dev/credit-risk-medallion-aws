@@ -14,9 +14,9 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
+
 class BcbSgsIngestionJob(ETLJob):
-    
-    """Ingestao de series macroeconomicas do Banco Central (SGS) -> S3 Bronze."""
+    """Ingestao de series macroeconomicas do Banco Central (SGS) -> Lake Bronze."""
 
     SERIES_BCB = {
         "inadimplencia_total": 21082,
@@ -28,38 +28,27 @@ class BcbSgsIngestionJob(ETLJob):
         self.data_inicial = data_inicial
 
     def extract(self) -> dict[str, list[dict]]:
-        
         """Busca os dados brutos (JSON) na API do Banco Central."""
-        
         payloads: dict[str, list[dict]] = {}
-        
+
         for nome, codigo in self.SERIES_BCB.items():
-        
             url = (
                 f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo}/dados"
                 f"?formato=json&dataInicial={self.data_inicial}"
             )
-        
             logger.info("Consultando API BCB | Serie: %s (%d)", nome, codigo)
-        
             response = requests.get(url, timeout=30)
-        
             response.raise_for_status()
-        
             payloads[nome] = response.json()
-        
+
         return payloads
 
     def transform(self, data: dict[str, list[dict]]) -> pl.DataFrame:
-        
         """Converte os JSONs para Polars, ajusta tipos e concatena as series."""
-        
         dfs = []
 
         for nome, dados in data.items():
-        
             codigo = self.SERIES_BCB[nome]
-        
             df = (
                 pl.DataFrame(dados)
                 .with_columns(
@@ -74,36 +63,24 @@ class BcbSgsIngestionJob(ETLJob):
                 )
                 .select(["data_referencia", "indicador", "codigo_serie", "valor"])
             )
-
             dfs.append(df)
 
         return pl.concat(dfs).with_columns(pl.lit(self.dt_ref).alias("dt_ref"))
 
-
     def load(self, data: pl.DataFrame) -> str:
-        
-        """Envia o DataFrame consolidado em Parquet para a camada Bronze."""
-        
-        return self.s3.upload_parquet(
-            df=data,
-            layer="bronze",
-            table="bcb_sgs",
-            dt_ref=self.dt_ref,
-        )
+        """Envia o DataFrame consolidado em Parquet para o container bronze."""
+        path = f"bcb_sgs/dt_ref={self.dt_ref}/data.parquet"
+        return self.s3.upload_parquet(data, path)
 
 
 if __name__ == "__main__":
-    
-    parser = argparse.ArgumentParser(description="Ingestao API SGS BCB -> S3 Bronze (POO)")
-    
+    parser = argparse.ArgumentParser(description="Ingestao API SGS BCB -> Lake Bronze (POO)")
     parser.add_argument(
         "--dt-ref",
         default=datetime.now().strftime("%Y-%m-%d"),
         help="Data de referencia no formato YYYY-MM-DD",
     )
-    
     args = parser.parse_args()
 
     job = BcbSgsIngestionJob(dt_ref=args.dt_ref)
-    
-    job.run()        
+    job.run()
