@@ -15,9 +15,9 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-class FakerCdcIngestionJob(ETLJob):
 
-    """Gera dados sinteticos de clientes e contratos (CDC) -> S3 Bronze."""
+class FakerCdcIngestionJob(ETLJob):
+    """Gera dados sinteticos de clientes e contratos (CDC) -> Lake Bronze."""
 
     def __init__(
         self,
@@ -35,11 +35,9 @@ class FakerCdcIngestionJob(ETLJob):
         random.seed(seed)
 
     def _gerar_clientes(self) -> list[dict]:
-        
         """Simula a base cadastral e financeira dos clientes (LGPD-safe)."""
-        
         clientes = []
-        
+
         for i in range(1, self.num_clientes + 1):
             clientes.append(
                 {
@@ -51,27 +49,20 @@ class FakerCdcIngestionJob(ETLJob):
                     "score_credito": random.randint(300, 950),
                 }
             )
-        
+
         return clientes
-    
+
     def _gerar_contratos(self, clientes_ids: list[str]) -> list[dict]:
-        
         """Simula contratos de credito com safras e faixas de atraso realistas."""
-        
         data_ref_dt = datetime.strptime(self.dt_ref, "%Y-%m-%d").date()
-        
         contratos = []
 
         for i in range(1, self.num_contratos + 1):
-        
             # Safras distribuicao nos ultimos 12 meses (Vintage Analysis)
-        
             dias_atras_contratacao = random.randint(15, 365)
-            
             data_contratacao = data_ref_dt - timedelta(days=dias_atras_contratacao)
 
             # Simulacao realista de inadiplancia: ~70% em dia, ~30% em algum atraso
-            
             faixa = random.random()
             if faixa < 0.70:
                 dias_atraso = 0
@@ -97,34 +88,24 @@ class FakerCdcIngestionJob(ETLJob):
 
         return contratos
 
-
     def extract(self) -> dict[str, list[dict]]:
-        
         """Gera em memoria as listas brutas de clientes e contratos."""
-        
         logger.info(
-
             "Gerando dados sinteticos | clientes=%d | contratos=%d",
-            
             self.num_clientes,
             self.num_contratos,
         )
-        
         clientes = self._gerar_clientes()
-        
         clientes_ids = [c["cliente_id"] for c in clientes]
-        
         contratos = self._gerar_contratos(clientes_ids)
-        
+
         return {
             "clientes_cdc": clientes,
             "contratos_cdc": contratos,
         }
-        
+
     def transform(self, data: dict[str, list[dict]]) -> dict[str, pl.DataFrame]:
-      
         """Converte para Polars, aplica tipagem forte e adiciona particao dt_ref."""
-      
         df_clientes = pl.DataFrame(data["clientes_cdc"]).with_columns(
             [
                 pl.col("renda_mensal").cast(pl.Float64),
@@ -147,40 +128,27 @@ class FakerCdcIngestionJob(ETLJob):
             "clientes_cdc": df_clientes,
             "contratos_cdc": df_contratos,
         }
-        
 
     def load(self, data: dict[str, pl.DataFrame]) -> list[str]:
-        
-        """Envia clientes_cdc e contratos_cdc em Parquet para a camada Bronze."""
-        
+        """Envia clientes_cdc e contratos_cdc em Parquet para o container bronze."""
         paths = []
-        
+
         for table_name, df in data.items():
-           
-            s3_path = self.s3.upload_parquet(
-                df=df,
-                layer="bronze",
-                table=table_name,
-                dt_ref=self.dt_ref,
-            )
-           
-            paths.append(s3_path)
-        
+            path = f"{table_name}/dt_ref={self.dt_ref}/data.parquet"
+            uploaded_path = self.s3.upload_parquet(df, path)
+            paths.append(uploaded_path)
+
         return paths
-        
+
 
 if __name__ == "__main__":
-    
-    parser = argparse.ArgumentParser(description="Geracao sintetica CDC -> S3 Bronze (POO)")
-    
+    parser = argparse.ArgumentParser(description="Geracao sintetica CDC -> Lake Bronze (POO)")
     parser.add_argument(
         "--dt-ref",
         default=datetime.now().strftime("%Y-%m-%d"),
         help="Data de referencia no formato YYYY-MM-DD",
     )
-    
     args = parser.parse_args()
 
     job = FakerCdcIngestionJob(dt_ref=args.dt_ref)
-
-    job.run()    
+    job.run()
