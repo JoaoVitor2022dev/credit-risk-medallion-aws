@@ -1,14 +1,12 @@
-# Credit Risk & Delinquency Data Pipeline (AWS Medallion)
+# Credit Risk & Delinquency Data Pipeline (Azure Medallion)
 
-Sistema automatizado para acompanhar a saude carteira de credito, identificar clientes com 
+![Microsoft Azure](https://wallpaperbat.com/img/1871941-microsoft-azure-for-small-business-benefits.jpg)
 
-atraso credito (acima de 90 dias) e medir a evolucao da inadimplencia por safra, 
-
-eliminando controles manuais e dando visibilidade  para a tomada de decisao financeira.
+Sistema automatizado para acompanhar a saúde da carteira de crédito, identificar clientes com atraso crítico (acima de 90 dias) e medir a evolução da inadimplência por safra, eliminando controles manuais e dando visibilidade para a tomada de decisão financeira.
 
 ## Arquitetura do Projeto
 
 ```text
 [API BCB SGS] --+
-                +--? [Amazon S3 - Bronze (Parquet)] --? [Silver] --? [Gold (NPL, Aging, Vintage)] --? [Amazon Athena]
+                +--> [Azure ADLS Gen2 - Bronze (Parquet)] --> [Silver] --> [Gold (NPL, Aging, Vintage)] --> [Consultas / BI]
 [Faker CDC]  ---+
