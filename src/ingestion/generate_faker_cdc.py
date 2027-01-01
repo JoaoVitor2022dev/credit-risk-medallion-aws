@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class FakerCdcIngestionJob(ETLJob):
+    
     """Gera dados sinteticos de clientes e contratos (CDC) -> Lake Bronze."""
 
     def __init__(
@@ -35,7 +36,9 @@ class FakerCdcIngestionJob(ETLJob):
         random.seed(seed)
 
     def _gerar_clientes(self) -> list[dict]:
+        
         """Simula a base cadastral e financeira dos clientes (LGPD-safe)."""
+        
         clientes = []
 
         for i in range(1, self.num_clientes + 1):
@@ -53,17 +56,24 @@ class FakerCdcIngestionJob(ETLJob):
         return clientes
 
     def _gerar_contratos(self, clientes_ids: list[str]) -> list[dict]:
+        
         """Simula contratos de credito com safras e faixas de atraso realistas."""
+        
         data_ref_dt = datetime.strptime(self.dt_ref, "%Y-%m-%d").date()
+        
         contratos = []
 
         for i in range(1, self.num_contratos + 1):
+        
             # Safras distribuicao nos ultimos 12 meses (Vintage Analysis)
+        
             dias_atras_contratacao = random.randint(15, 365)
             data_contratacao = data_ref_dt - timedelta(days=dias_atras_contratacao)
 
-            # Simulacao realista de inadiplancia: ~70% em dia, ~30% em algum atraso
+            # Simulacao realista de inadimplencia: ~70% em dia, ~30% em algum atraso
+        
             faixa = random.random()
+
             if faixa < 0.70:
                 dias_atraso = 0
             elif faixa < 0.80:
@@ -88,67 +98,115 @@ class FakerCdcIngestionJob(ETLJob):
 
         return contratos
 
-    def extract(self) -> dict[str, list[dict]]:
-        """Gera em memoria as listas brutas de clientes e contratos."""
+    def extract(self) -> dict[str, pl.LazyFrame]:
+        
+        """Gera em memoria os LazyFrames brutos de clientes e contratos."""
+        
         logger.info(
             "Gerando dados sinteticos | clientes=%d | contratos=%d",
             self.num_clientes,
             self.num_contratos,
         )
+
         clientes = self._gerar_clientes()
+        
         clientes_ids = [c["cliente_id"] for c in clientes]
+        
         contratos = self._gerar_contratos(clientes_ids)
 
+        lf_clientes = (
+        
+            pl.DataFrame(clientes).lazy()
+        
+            if clientes
+            else pl.LazyFrame(
+                schema={
+                    "cliente_id": pl.Utf8,
+                    "nome": pl.Utf8,
+                    "cidade": pl.Utf8,
+                    "estado": pl.Utf8,
+                    "renda_mensal": pl.Float64,
+                    "score_credito": pl.Int64,
+                }
+            )
+        )
+
+        lf_contratos = (
+            pl.DataFrame(contratos).lazy()
+            if contratos
+            else pl.LazyFrame(
+                schema={
+                    "contrato_id": pl.Utf8,
+                    "cliente_id": pl.Utf8,
+                    "data_contratacao": pl.Utf8,
+                    "valor_contrato": pl.Float64,
+                    "taxa_juros_mensal": pl.Float64,
+                    "dias_atraso": pl.Int64,
+                }
+            )
+        )
+
         return {
-            "clientes_cdc": clientes,
-            "contratos_cdc": contratos,
+            "clientes_cdc": lf_clientes,
+            "contratos_cdc": lf_contratos,
         }
 
-    def transform(self, data: dict[str, list[dict]]) -> dict[str, pl.DataFrame]:
-        """Converte para Polars, aplica tipagem forte e adiciona particao dt_ref."""
-        df_clientes = pl.DataFrame(data["clientes_cdc"]).with_columns(
+    def transform(self, data: dict[str, pl.LazyFrame]) -> dict[str, pl.LazyFrame]:
+       
+        """Aplica tipagem forte e adiciona particao dt_ref via LazyFrame."""
+       
+        lf_clientes = data["clientes_cdc"].with_columns(
             [
-                pl.col("renda_mensal").cast(pl.Float64),
-                pl.col("score_credito").cast(pl.Int64),
+                pl.col("renda_mensal").cast(pl.Float64, strict=False),
+                pl.col("score_credito").cast(pl.Int64, strict=False),
                 pl.lit(self.dt_ref).alias("dt_ref"),
             ]
         )
 
-        df_contratos = pl.DataFrame(data["contratos_cdc"]).with_columns(
+        lf_contratos = data["contratos_cdc"].with_columns(
             [
-                pl.col("data_contratacao").str.strptime(pl.Date, "%Y-%m-%d"),
-                pl.col("valor_contrato").cast(pl.Float64),
-                pl.col("taxa_juros_mensal").cast(pl.Float64),
-                pl.col("dias_atraso").cast(pl.Int64),
+                pl.col("data_contratacao").str.strptime(
+                    pl.Date, "%Y-%m-%d", strict=False
+                ),
+                pl.col("valor_contrato").cast(pl.Float64, strict=False),
+                pl.col("taxa_juros_mensal").cast(pl.Float64, strict=False),
+                pl.col("dias_atraso").cast(pl.Int64, strict=False),
                 pl.lit(self.dt_ref).alias("dt_ref"),
             ]
         )
 
         return {
-            "clientes_cdc": df_clientes,
-            "contratos_cdc": df_contratos,
+            "clientes_cdc": lf_clientes,
+            "contratos_cdc": lf_contratos,
         }
 
-    def load(self, data: dict[str, pl.DataFrame]) -> list[str]:
-        """Envia clientes_cdc e contratos_cdc em Parquet para o container bronze."""
+    def load(self, data: dict[str, pl.LazyFrame]) -> list[str]:
+        
+        """Materializa os LazyFrames e envia clientes_cdc e contratos_cdc em Parquet."""
+        
         paths = []
 
-        for table_name, df in data.items():
+        for table_name, lf in data.items():
             path = f"{table_name}/dt_ref={self.dt_ref}/data.parquet"
-            uploaded_path = self.s3.upload_parquet(df, path)
+            df = lf.collect()
+            uploaded_path = self.storage.upload_parquet(df, path)
             paths.append(uploaded_path)
 
         return paths
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Geracao sintetica CDC -> Lake Bronze (POO)")
+  
+    parser = argparse.ArgumentParser(description="Geracao sintetica CDC -> Lake Bronze")
+  
     parser.add_argument(
         "--dt-ref",
         default=datetime.now().strftime("%Y-%m-%d"),
         help="Data de referencia no formato YYYY-MM-DD",
     )
+   
     args = parser.parse_args()
 
     job = FakerCdcIngestionJob(dt_ref=args.dt_ref)
+   
     job.run()
