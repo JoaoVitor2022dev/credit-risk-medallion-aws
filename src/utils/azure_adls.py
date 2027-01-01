@@ -9,6 +9,7 @@ from azure.storage.filedatalake import DataLakeServiceClient
 
 
 class AzureADLSManager:
+    
     """Gerencia leitura e escrita de arquivos Parquet em memória no ADLS Gen2."""
 
     def __init__(
