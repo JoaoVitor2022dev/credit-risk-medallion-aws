@@ -11,11 +11,17 @@ __pycache__/
 .env.*
 !.env.example
 
+# DuckDB / catálogos locais (não versionar)
+duckdb/
+*.duckdb
+*.duckdb.*
+
 # Dados locais / temporários
 *.parquet
 *.csv
 *.log
 data/
+data/local_check/
 
 # IDEs / Sistema
 .vscode/*
